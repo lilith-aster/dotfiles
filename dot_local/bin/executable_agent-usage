@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""收集 Claude Code / Antigravity (agy) / Codex 订阅用量，并与时间进度对比。
+
+数据源：
+  claude : `claude -p /usage --output-format json`（解析文本结果）
+  agy    : `agy -p /quota --output-format json`
+  codex  : `codex app-server` JSON-RPC `account/rateLimits/read`
+
+用法：agent-usage [claude] [agy] [codex]   （不带参数则全部查询）
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+H5 = timedelta(hours=5)
+WEEK = timedelta(days=7)
+TOLERANCE = 3.0  # 百分点以内视为持平
+
+
+@dataclass
+class Window:
+    name: str          # 例如 "5h" / "7d (Gemini)"
+    used: float        # 已用百分比 0-100
+    resets_at: datetime
+    length: timedelta
+
+
+def parse_time(s: str) -> datetime:
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+# ---------------------------------------------------------------- Claude Code
+# 形如 "Current week (all models): 40% used · resets Nov 27, 3am (Asia/Taipei)"
+CLAUDE_LINE = re.compile(
+    r"^Current (session|week)(?: \((.+?)\))?: (\d+(?:\.\d+)?)% used"
+    r" · resets (\w{3} \d{1,2}), (\d{1,2})(?::(\d{2}))?([ap]m) \((.+?)\)$",
+    re.M,
+)
+
+
+def parse_claude_reset(day: str, hour: str, minute: str | None, ampm: str, tz: str) -> datetime:
+    zone = ZoneInfo(tz)
+    now = datetime.now(zone)
+    h = int(hour) % 12 + (12 if ampm == "pm" else 0)
+    for year in (now.year, now.year + 1):  # 文本不带年份，取不早于现在的那个
+        dt = datetime.strptime(f"{year} {day}", "%Y %b %d").replace(
+            hour=h, minute=int(minute or 0), tzinfo=zone)
+        if dt > now - timedelta(hours=1):
+            return dt
+    return dt
+
+
+def fetch_claude() -> list[Window]:
+    p = subprocess.run(
+        ["claude", "-p", "/usage", "--output-format", "json"],
+        capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL,
+    )
+    try:
+        text = json.loads(p.stdout)["result"]
+    except (json.JSONDecodeError, KeyError):
+        raise RuntimeError((p.stderr or p.stdout).strip()[:200] or f"exit {p.returncode}")
+    out = []
+    for kind, scope, pct, day, hh, mm, ampm, tz in CLAUDE_LINE.findall(text):
+        length = H5 if kind == "session" else WEEK
+        name = ("5h" if kind == "session" else "7d") + (f" ({scope})" if scope and scope != "all models" else "")
+        out.append(Window(name, float(pct), parse_claude_reset(day, hh, mm, ampm, tz), length))
+    if not out:
+        raise RuntimeError("无法解析 /usage 输出：" + text[:200])
+    return out
+
+
+# ---------------------------------------------------------------- Antigravity
+def fetch_agy(retries: int = 1) -> list[Window]:
+    p = subprocess.run(
+        ["agy", "-p", "/quota", "--output-format", "json"],
+        capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL,
+    )
+    try:
+        data = json.loads(p.stdout)
+    except json.JSONDecodeError:
+        raise RuntimeError((p.stderr or p.stdout).strip()[:200] or f"exit {p.returncode}")
+    if not data.get("command", {}).get("data", {}).get("groups") and retries > 0:
+        return fetch_agy(retries - 1)  # 冷启动时可能尚未加载出配额
+    out = []
+    for g in data.get("command", {}).get("data", {}).get("groups", []):
+        for b in g.get("buckets", []):
+            length = H5 if b.get("window") == "5h" else WEEK
+            label = "5h" if length == H5 else "7d"
+            out.append(Window(
+                f"{label} ({g['name']})",
+                (1 - float(b["remaining_fraction"])) * 100,
+                parse_time(b["reset_time"]),
+                length,
+            ))
+    if not out:
+        raise RuntimeError("未返回配额数据：" + data.get("response", "")[:200])
+    return out
+
+
+# ---------------------------------------------------------------- Codex
+def fetch_codex() -> list[Window]:
+    msgs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"clientInfo": {"name": "usage-script", "version": "0.1"}}},
+        {"jsonrpc": "2.0", "method": "initialized", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read", "params": None},
+    ]
+    proc = subprocess.Popen(
+        ["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True,
+    )
+    try:
+        for m in msgs:
+            proc.stdin.write(json.dumps(m) + "\n")
+        proc.stdin.flush()
+        result = None
+        for line in proc.stdout:  # 读到 id=2 的响应为止
+            msg = json.loads(line)
+            if msg.get("id") == 2:
+                if "error" in msg:
+                    raise RuntimeError(msg["error"].get("message", str(msg["error"])))
+                result = msg["result"]
+                break
+    finally:
+        proc.kill()
+        proc.wait()
+    if result is None:
+        raise RuntimeError("app-server 未返回结果")
+    out = []
+    for lid, rl in (result.get("rateLimitsByLimitId") or {"codex": result["rateLimits"]}).items():
+        suffix = "" if lid == "codex" else f" ({rl.get('limitName') or lid})"
+        for key in ("primary", "secondary"):
+            w = rl.get(key)
+            if not w:
+                continue
+            mins = w["windowDurationMins"]
+            label = "5h" if mins == 300 else "7d" if mins == 10080 else f"{mins}m"
+            out.append(Window(
+                label + suffix, float(w["usedPercent"]),
+                datetime.fromtimestamp(w["resetsAt"], timezone.utc),
+                timedelta(minutes=mins),
+            ))
+    return out
+
+
+# ---------------------------------------------------------------- 输出
+def fmt_delta(td: timedelta) -> str:
+    s = max(int(td.total_seconds()), 0)
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    m = s // 60
+    return f"{d}天{h}时" if d else f"{h}时{m:02d}分"
+
+
+def color(s: str, code: str) -> str:
+    return f"\033[{code}m{s}\033[0m" if sys.stdout.isatty() else s
+
+
+def report(w: Window, now: datetime) -> str:
+    left = w.resets_at - now
+    elapsed = min(max(1 - left / w.length, 0.0), 1.0) * 100
+    diff = w.used - elapsed
+    if diff > TOLERANCE:
+        verdict = color(f"超支 {diff:+.0f}%", "31")
+    elif diff < -TOLERANCE:
+        verdict = color(f"盈余 {-diff:.0f}%", "32")
+    else:
+        verdict = color("持平", "33")
+    local = w.resets_at.astimezone().strftime("%m-%d %H:%M")
+    return (f"  {w.name:<28} 已用 {w.used:5.1f}%  时间 {elapsed:5.1f}%  "
+            f"{verdict:<12}  重置 {local}（{fmt_delta(left)}后）")
+
+
+SOURCES = {"claude": ("Claude Code", fetch_claude),
+           "agy": ("Antigravity", fetch_agy),
+           "codex": ("Codex", fetch_codex)}
+
+
+def main() -> None:
+    keys = sys.argv[1:] or list(SOURCES)
+    bad = [k for k in keys if k not in SOURCES]
+    if bad:
+        sys.exit(f"未知来源：{', '.join(bad)}（可选：{', '.join(SOURCES)}）")
+    with ThreadPoolExecutor() as ex:
+        futures = {ex.submit(SOURCES[k][1]): k for k in keys}
+        for fut in as_completed(futures):  # 谁先返回先打印谁
+            k = futures[fut]
+            lines = [color(SOURCES[k][0], "1")]
+            try:
+                now = datetime.now(timezone.utc)
+                lines += [report(w, now) for w in fut.result()]
+            except Exception as e:  # noqa: BLE001
+                lines.append(color(f"  获取失败：{e}", "31"))
+            print("\n".join(lines), flush=True)
+
+
+if __name__ == "__main__":
+    main()
