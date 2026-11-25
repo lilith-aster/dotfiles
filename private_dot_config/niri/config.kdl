@@ -32,6 +32,7 @@ binds {
     Mod+A hotkey-overlay-title="Foucs to the window on the left." { focus-column-left; }
     Mod+C hotkey-overlay-title="Close the window." { close-window; }
     "Mod+Caps_Lock" hotkey-overlay-title="Toggle floating for the focused window." { toggle-window-floating; }
+    Mod+Shift+C hotkey-overlay-title="Close computer use" { spawn "niri-computer-use" "stop"; }
     Mod+Ctrl+A hotkey-overlay-title="Move the window to the left." { set-column-width "-5%"; }
     Mod+Ctrl+D hotkey-overlay-title="Move the window to the right." { set-column-width "+5%"; }
     Mod+Ctrl+S hotkey-overlay-title="Move the window to the bottom." { set-window-height "+5%"; }
