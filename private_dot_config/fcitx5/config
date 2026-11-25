@@ -21,5 +21,6 @@ NextCandidate=
 
 [Behavior]
 ActiveByDefault=True
+ShareInputState=All
 DefaultPageSize=5
 AutoSavePeriod=1
