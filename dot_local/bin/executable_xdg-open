@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+if [ ! -e /run/.toolboxenv ]; then
+	COMMAND="/usr/bin/xdg-open"
+else
+	COMMAND="flatpak-xdg-open"
+fi
+
+exec "$COMMAND" "$@"
