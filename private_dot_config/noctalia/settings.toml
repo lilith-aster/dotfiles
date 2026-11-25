@@ -7,6 +7,9 @@ enabled = [
     "setyvii/niri-rules-studio",
 ]
 
+[hooks]
+started = "/home/lilith/.config/noctalia/hooks/starting.sh"
+
 [theme]
 source = "wallpaper"
 wallpaper_scheme = "soft"
