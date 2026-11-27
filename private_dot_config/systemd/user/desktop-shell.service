@@ -5,7 +5,9 @@ PartOf=graphical-session.target
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/noctalia
+# The user manager is outside any logind session, so pass the display session
+# explicitly; otherwise noctalia cannot follow logind Lock/Unlock or set LockedHint.
+ExecStart=/bin/sh -c 'XDG_SESSION_ID="$$(loginctl show-user "$$(id -u)" --value -p Display)" exec /usr/bin/noctalia'
 Slice=session-graphical.slice
 Restart=on-failure
 
