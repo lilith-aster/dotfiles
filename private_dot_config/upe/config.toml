@@ -1,0 +1,46 @@
+[daemon]
+max_pending_secs = 1800
+
+[frontend]
+# Deferred decision: currently allowing all same-UID frontends (including Toolbox).
+# Uncomment both lines below to restrict approval frontends (upe-tui / upe answer)
+# to host desktop apps and SSH sessions, blocking Podman/Toolbox containers:
+# allow_cgroups = ["session-*.scope", "app-graphical.slice", "app-*.service", "app-*.scope"]
+# deny_cgroups = ["libpod-*.scope", "container", "*toolbox*", "*agent*"]
+
+[serve.gui]
+mode = "pinentry"
+# Refresh display variables from systemd --user before exec so pinentry-qt works
+# even if uped.service started before uwsm finalized the Wayland session.
+command = [
+  "bash", "-c",
+  'while IFS="=" read -r k v; do case "$k" in WAYLAND_DISPLAY|DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|QT_QPA_PLATFORM|QT_QPA_PLATFORMTHEME) export "$k=$v" ;; esac; done < <(systemctl --user show-environment 2>/dev/null); exec /usr/bin/pinentry-qt'
+]
+when = "session.active && !session.locked && !away"
+
+[serve.notice]
+mode = "notify"
+command = [
+  "sh", "-c",
+  'notify-send -u critical "upe · $UPE_SOURCE" "${UPE_POLKIT_ACTION:-$UPE_ORIGIN_EXE} (${UPE_ORIGIN_UNIT:-unknown})"'
+]
+
+# 1. Remote SSH TUI takes priority without popping up a desktop window.
+[[route]]
+match = { state = "tui.remote" }
+to = ["tui"]
+
+# 2. rootd privilege requests: GUI popup (when active & unlocked) + TUI + urgent notice.
+[[route]]
+match = { source = "polkit", polkit_action = "me.lilith-aster.rootd.serve" }
+to = ["serve:gui", "tui", "serve:notice"]
+
+# 3. Active, unlocked desktop: pop up pinentry-qt alongside TUI.
+[[route]]
+match = { state = "session.active && !session.locked && !away" }
+to = ["serve:gui", "tui"]
+
+# 4. Locked, away, or headless fallback: TUI + desktop notification.
+[[route]]
+match = {}
+to = ["tui", "serve:notice"]

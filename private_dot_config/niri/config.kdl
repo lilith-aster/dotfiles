@@ -41,6 +41,7 @@ binds {
     Mod+E hotkey-overlay-title="Start app luncher" repeat=false { spawn "noctalia" "msg" "panel-toggle" "launcher";}
     Mod+L hotkey-overlay-title="Lock screen." { spawn "noctalia" "msg" "session" "lock"; }
     Mod+M hotkey-overlay-title="Show session menu." { spawn "noctalia" "msg" "panel-toggle" "session"; }
+    Mod+P hotkey-overlay-title="Open UPE approval TUI." repeat=false { spawn "uwsm" "app" "-t" "service" "-s" "app-graphical.slice" "--" "kitty" "--app-id" "upe-tui" "-e" "upe-tui"; }
     Mod+Q hotkey-overlay-title="Start termial(kitty)." repeat=false { spawn "uwsm" "app" "-t" "service" "--" "kitty.desktop"; }
     Mod+R hotkey-overlay-title="Start clipboard history searcher" repeat=false { spawn "qs" "ipc" "call" "launcher" "clipboard"; }
     Mod+S hotkey-overlay-title="Fouce to the workspace on the bottom." { focus-workspace-down; }
@@ -79,4 +80,16 @@ window-rule {
     focus-ring { off; }
     border { off; }
     shadow { off; }
+}
+
+window-rule {
+    match app-id="^upe-tui$"
+    open-floating true
+    default-column-width { proportion 0.55; }
+    default-window-height { proportion 0.55; }
+}
+
+window-rule {
+    match app-id="^(.+\\.)?pinentry-qt"
+    open-floating true
 }

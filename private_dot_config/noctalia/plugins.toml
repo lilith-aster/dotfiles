@@ -10,7 +10,7 @@ enabled = true
 sourceUrl = "https://github.com/noctalia-dev/noctalia-plugins"
 
 [states.polkit-agent]
-enabled = true
+enabled = false
 sourceUrl = "https://github.com/noctalia-dev/noctalia-plugins"
 
 [states.privacy-indicator]
