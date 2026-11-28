@@ -2,7 +2,7 @@
 """收集 Claude Code / Antigravity (agy) / Codex 订阅用量，并与时间进度对比。
 
 数据源：
-  claude : `claude -p /usage --output-format json`（解析文本结果）
+  claude : `claude -p /usage --output-format json --verbose`（优先结构化 usage_report，回退文本解析）
   agy    : `agy -p /quota --output-format json`
   codex  : `codex app-server` JSON-RPC `account/rateLimits/read`
 
@@ -28,7 +28,7 @@ TOLERANCE = 3.0  # 百分点以内视为持平
 class Window:
     name: str          # 例如 "5h" / "7d (Gemini)"
     used: float        # 已用百分比 0-100
-    resets_at: datetime
+    resets_at: datetime | None
     length: timedelta
 
 
@@ -38,39 +38,107 @@ def parse_time(s: str) -> datetime:
 
 # ---------------------------------------------------------------- Claude Code
 # 形如 "Current week (all models): 40% used · resets Nov 27, 3am (Asia/Taipei)"
+# 兼容跨年（Jan 3, 2027, 3am）、无日期（10:49pm）和无 resets 段（未开始）
 CLAUDE_LINE = re.compile(
     r"^Current (session|week)(?: \((.+?)\))?: (\d+(?:\.\d+)?)% used"
-    r" · resets (\w{3} \d{1,2}), (\d{1,2})(?::(\d{2}))?([ap]m) \((.+?)\)$",
+    r"(?: · resets (?:(\w{3} \d{1,2})(?:, (\d{4}))?(?:,| at)? )?"
+    r"(\d{1,2})(?::(\d{2}))?([aApP][mM]) \((.+?)\))?$",
     re.M,
 )
 
 
-def parse_claude_reset(day: str, hour: str, minute: str | None, ampm: str, tz: str) -> datetime:
+def parse_claude_reset(
+    day: str | None, year_str: str | None, hour: str, minute: str | None, ampm: str, tz: str,
+) -> datetime:
     zone = ZoneInfo(tz)
     now = datetime.now(zone)
-    h = int(hour) % 12 + (12 if ampm == "pm" else 0)
-    for year in (now.year, now.year + 1):  # 文本不带年份，取不早于现在的那个
-        dt = datetime.strptime(f"{year} {day}", "%Y %b %d").replace(
-            hour=h, minute=int(minute or 0), tzinfo=zone)
-        if dt > now - timedelta(hours=1):
+    h = int(hour) % 12 + (12 if ampm.lower() == "pm" else 0)
+    m = int(minute or 0)
+    if not day:
+        dt = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        return dt + timedelta(days=1) if dt <= now - timedelta(hours=1) else dt
+    years = (int(year_str),) if year_str else (now.year, now.year + 1)
+    dt = None
+    for year in years:  # 文本不带年份时，取不早于现在的那个
+        try:
+            dt = datetime.strptime(f"{year} {day}", "%Y %b %d").replace(hour=h, minute=m, tzinfo=zone)
+        except ValueError:
+            continue
+        if year_str or dt > now - timedelta(hours=1):
             return dt
+    if dt is None:
+        raise ValueError(f"无法解析重置时间：{day}")
     return dt
+
+
+def parse_claude_limits(events: list[dict]) -> list[Window]:
+    out = []
+    for ev in events:
+        limits = ((ev.get("usage_report") or {}).get("rate_limits") or {}).get("limits")
+        if not isinstance(limits, list):
+            continue
+        for item in limits:
+            if not isinstance(item, dict) or item.get("percent") is None:
+                continue
+            kind = item.get("kind") or ""
+            group = item.get("group") or ""
+            if group == "session" or kind == "session":
+                base, length = "5h", H5
+            elif group == "weekly" or kind.startswith("weekly"):
+                base, length = "7d", WEEK
+            else:
+                continue
+            scope = item.get("scope")
+            label = None
+            if isinstance(scope, dict):
+                label = ((scope.get("model") or {}).get("display_name")
+                         or (scope.get("surface") or {}).get("display_name"))
+            elif isinstance(scope, str):
+                label = scope
+            name = f"{base} ({label})" if label else base
+            raw_reset = item.get("resets_at")
+            if isinstance(raw_reset, (int, float)):
+                resets_at = datetime.fromtimestamp(raw_reset, timezone.utc)
+            elif isinstance(raw_reset, str) and raw_reset:
+                resets_at = parse_time(raw_reset)
+            else:
+                resets_at = None
+            out.append(Window(name, float(item["percent"]), resets_at, length))
+        if out:
+            break
+    return out
+
+
+def parse_claude_text(text: str) -> list[Window]:
+    out = []
+    for kind, scope, pct, day, year_str, hh, mm, ampm, tz in CLAUDE_LINE.findall(text):
+        length = H5 if kind == "session" else WEEK
+        name = ("5h" if kind == "session" else "7d") + (f" ({scope})" if scope and scope != "all models" else "")
+        resets_at = parse_claude_reset(day, year_str, hh, mm, ampm, tz) if tz else None
+        out.append(Window(name, float(pct), resets_at, length))
+    return out
 
 
 def fetch_claude() -> list[Window]:
     p = subprocess.run(
-        ["claude", "-p", "/usage", "--output-format", "json"],
+        ["claude", "-p", "/usage", "--output-format", "json",
+         "--verbose", "--no-session-persistence", "--strict-mcp-config"],
         capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL,
     )
     try:
-        text = json.loads(p.stdout)["result"]
-    except (json.JSONDecodeError, KeyError):
+        data = json.loads(p.stdout)
+    except json.JSONDecodeError:
         raise RuntimeError((p.stderr or p.stdout).strip()[:200] or f"exit {p.returncode}")
-    out = []
-    for kind, scope, pct, day, hh, mm, ampm, tz in CLAUDE_LINE.findall(text):
-        length = H5 if kind == "session" else WEEK
-        name = ("5h" if kind == "session" else "7d") + (f" ({scope})" if scope and scope != "all models" else "")
-        out.append(Window(name, float(pct), parse_claude_reset(day, hh, mm, ampm, tz), length))
+    events = [e for e in (data if isinstance(data, list) else [data]) if isinstance(e, dict)]
+    if not events:
+        raise RuntimeError((p.stderr or p.stdout).strip()[:200] or f"exit {p.returncode}")
+    out = parse_claude_limits(events)
+    if out:
+        return out
+    text = next((e["result"] for e in reversed(events) if isinstance(e.get("result"), str)), None)
+    if not text:
+        raise RuntimeError((p.stderr or p.stdout).strip()[:200] or f"exit {p.returncode}")
+    out = parse_claude_text(text)
     if not out:
         raise RuntimeError("无法解析 /usage 输出：" + text[:200])
     return out
@@ -164,6 +232,9 @@ def color(s: str, code: str) -> str:
 
 
 def report(w: Window, now: datetime) -> str:
+    if w.resets_at is None:
+        status = "未开始" if w.used == 0 else "重置时间未知"
+        return f"  {w.name:<28} 已用 {w.used:5.1f}%  {status}"
     left = w.resets_at - now
     elapsed = min(max(1 - left / w.length, 0.0), 1.0) * 100
     diff = w.used - elapsed
