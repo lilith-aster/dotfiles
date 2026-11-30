@@ -41,7 +41,7 @@ binds {
     Mod+E hotkey-overlay-title="Start app luncher" repeat=false { spawn "noctalia" "msg" "panel-toggle" "launcher";}
     Mod+L hotkey-overlay-title="Lock screen." { spawn "noctalia" "msg" "session" "lock"; }
     Mod+M hotkey-overlay-title="Show session menu." { spawn "noctalia" "msg" "panel-toggle" "session"; }
-    Mod+P hotkey-overlay-title="Open UPE approval TUI." repeat=false { spawn "uwsm" "app" "-t" "service" "-s" "app-graphical.slice" "--" "kitty" "--app-id" "upe-tui" "-e" "upe-tui"; }
+    Mod+P hotkey-overlay-title="Open UPE approval window." repeat=false { spawn "uwsm" "app" "-t" "service" "-s" "app-graphical.slice" "--" "upe.Gui.desktop"; }
     Mod+Q hotkey-overlay-title="Start termial(kitty)." repeat=false { spawn "uwsm" "app" "-t" "service" "--" "kitty.desktop"; }
     Mod+R hotkey-overlay-title="Start clipboard history searcher" repeat=false { spawn "qs" "ipc" "call" "launcher" "clipboard"; }
     Mod+S hotkey-overlay-title="Fouce to the workspace on the bottom." { focus-workspace-down; }
@@ -58,6 +58,11 @@ binds {
 layer-rule {
     match namespace="notifications"
     opacity 0.750000
+}
+// Keep upe-gui password prompts out of screencasts and screen sharing.
+layer-rule {
+    match namespace="^upe-popup$"
+    block-out-from "screencast"
 }
 gestures { hot-corners { off; }; }
 xwayland-satellite { path "/usr/bin/xwayland-satellite"; }
@@ -90,6 +95,6 @@ window-rule {
 }
 
 window-rule {
-    match app-id="^(.+\\.)?pinentry-qt"
+    match app-id="^upe\\.Gui$"
     open-floating true
 }

@@ -8,39 +8,27 @@ max_pending_secs = 1800
 # allow_cgroups = ["session-*.scope", "app-graphical.slice", "app-*.service", "app-*.scope"]
 # deny_cgroups = ["libpod-*.scope", "container", "*toolbox*", "*agent*"]
 
-[serve.gui]
-mode = "pinentry"
-# Refresh display variables from systemd --user before exec so pinentry-qt works
-# even if uped.service started before uwsm finalized the Wayland session.
-command = [
-  "bash", "-c",
-  'while IFS="=" read -r k v; do case "$k" in WAYLAND_DISPLAY|DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|QT_QPA_PLATFORM|QT_QPA_PLATFORMTHEME) export "$k=$v" ;; esac; done < <(systemctl --user show-environment 2>/dev/null); exec /usr/bin/pinentry-qt'
-]
-when = "session.active && !session.locked && !away"
+# Every request goes at once to all online frontends (upe-gui, upe-tui, SSH
+# terminals) and to every serve below; the first valid answer wins and the
+# other channels are cancelled.
 
-[serve.notice]
-mode = "notify"
-command = [
+[hook]
+# Runs once per new request without waiting for the result: signal registered
+# SSH shells (the default hook), then post a desktop notification.
+on_request = [
   "sh", "-c",
-  'notify-send -u critical "upe · $UPE_SOURCE" "${UPE_POLKIT_ACTION:-$UPE_ORIGIN_EXE} (${UPE_ORIGIN_UNIT:-unknown})"'
+  '/usr/libexec/upe/upe-signal; notify-send -u critical -a upe "upe · $UPE_SOURCE" "${UPE_POLKIT_ACTION:-$UPE_REQUESTER_EXE} (${UPE_REQUESTER_UNIT:-unknown})"'
 ]
 
-# 1. Remote SSH TUI takes priority without popping up a desktop window.
-[[route]]
-match = { state = "tui.remote" }
-to = ["tui"]
-
-# 2. rootd privilege requests: GUI popup (when active & unlocked) + TUI + urgent notice.
-[[route]]
-match = { source = "polkit", polkit_action = "me.lilith-aster.rootd.serve" }
-to = ["serve:gui", "tui", "serve:notice"]
-
-# 3. Active, unlocked desktop: pop up pinentry-qt alongside TUI.
-[[route]]
-match = { state = "session.active && !session.locked && !away" }
-to = ["serve:gui", "tui"]
-
-# 4. Locked, away, or headless fallback: TUI + desktop notification.
-[[route]]
-match = {}
-to = ["tui", "serve:notice"]
+[serve.gui]
+# upe-gui approval prompt: approve/deny answer the request; its close button,
+# a crash or a missing display leave it to the other channels.
+mode = "exec"
+# Run it as a transient unit of the systemd user instance so it gets the
+# session environment uwsm imported (WAYLAND_DISPLAY etc.), even if
+# uped.service started earlier. --pipe passes stdin, stdout and the exit
+# status through; the prompt quits when uped closes the pipe.
+command = [
+  "systemd-run", "--user", "--pipe", "--quiet", "--collect",
+  "--slice=app-graphical.slice", "/usr/bin/upe-gui", "prompt",
+]
