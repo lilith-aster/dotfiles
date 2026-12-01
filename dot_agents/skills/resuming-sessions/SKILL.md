@@ -5,59 +5,55 @@ description: Use when continuing work from an earlier agent session instead of i
 
 # Resuming Sessions
 
-Rebuild just enough working state from a past transcript to continue the task, without pouring the transcript into your own context.
+The goal is to rebuild just enough working state from a past transcript to continue the task — the user's goal, the decisions made, what is done and what is next — while keeping your own context small and clean.
 
-**Core rule: the transcript goes to a cheap subagent, not to you.** Raw transcripts run to hundreds of thousands of tokens, mostly tool output. Reading one in the main session costs more than the cache miss you are avoiding and buries the few facts that matter.
+## Mental model
 
-What you may read yourself is exactly this: output of `list`, `info`, `files`, `grep`, and `tail`/`show` at their default width with at most 6 events per call. Everything else (the `.jsonl`/`.db` files, `dump` output, long tails, tool outputs) goes to the summarizer subagent.
+A raw transcript runs to hundreds of thousands of tokens, mostly tool output, and only a few hundred words of it actually matter for continuing. That suggests a division of labor:
 
-## When to use which path
+- **You** handle the cheap, exact, bounded queries: which session, how big, which files changed, what the last few messages were, where a topic appears. The helper script's subcommands are designed so that their default output is safe for your context.
+- **A low-tier subagent with a fresh context** reads the rendered transcript and returns a structured summary. Reading is what it is for; it costs a fraction of what the same reading would cost you, and it hands back only the distilled facts.
+- **The live repository** is the source of truth for state. The transcript explains intent; `git status`, `git log`, and the files themselves say what actually happened.
+
+Concretely, your own reading stays within `list`, `info`, `files`, `grep`, and `tail`/`show` at default width with up to about 6 events per call. Everything bigger — the raw `.jsonl`/`.db` files and `dump` output — belongs to the summarizer.
+
+## What to restore in each situation
 
 | Situation | What to restore |
 |---|---|
-| Harness switch (e.g. Claude Code → Codex) | Full summary: goal, decisions, done/pending, files, open questions |
-| Model switch, same harness | The harness can usually resume natively (`claude --resume`, `codex resume`). Use this skill when that would re-send a huge uncached context, or the new model needs a cleaner brief |
-| Cache expired, long conversation | Summary of the part since the last compaction (`dump --since-compaction`), plus `tail -n 4` yourself |
-| Subagent model change | `info <parent>` lists the subagents. Summarize only that subagent's own transcript, plus the parent's dispatch call for it, then re-dispatch on the new model with the summary |
+| Harness switch (e.g. Claude Code → Codex) | A full summary: goal, decisions, done/pending, files, open questions |
+| Model switch, same harness | Native resume (`claude --resume`, `codex resume`) often suffices. Use this skill when native resume would re-send a huge uncached context, or the new model benefits from a cleaner brief |
+| Cache expired on a long conversation | A summary of the part since the last compaction (`dump --since-compaction`), plus `tail -n 4` yourself |
+| Subagent model change | `info <parent>` lists the subagents. Summarize only that subagent's transcript plus the parent's dispatch for it, then re-dispatch on the new model with the summary |
+
+## The helper script
+
+`scripts/transcript.py` (stdlib Python 3, read-only on transcripts) locates and inspects sessions across all three harnesses. Run it as `python3 <skill-dir>/scripts/transcript.py <command> ...`, spelling the path out each time (a path held in a shell variable does not word-split under zsh). `-H claude|codex|agy` narrows to one harness; ids accept unique prefixes, and subagents also answer to their leaf id. Run `<command> -h` for full options. Harness-specific storage locations and the script's guarantees are in [references/harness-notes.md](references/harness-notes.md).
 
 ## Workflow
 
-The helper is `scripts/transcript.py` in this skill's directory (stdlib Python 3, read-only on transcripts). Run it as `python3 <skill-dir>/scripts/transcript.py <command> ...`, written out in full each time; do not keep it in a shell variable, because zsh does not word-split it. Below, `transcript.py` is short for that command. `-H claude|codex|agy` works before or after the command.
-
-1. **Find the session.** If the user gave an id or path, go to step 2.
+1. **Find the session.** If the user named an id or path, skip ahead. Otherwise:
    ```
-   transcript.py list --cwd "$PWD" -n 8            # newest first, all harnesses
-   transcript.py list -H codex --grep 'seaweed' --days 7
+   transcript.py list --cwd "$PWD" -n 8
+   transcript.py list -H codex --grep '<keyword>' --days 7
    ```
-   Each row shows harness, time, id, model, cwd, title, the last user message, the last reply, and the event count. Ids accept unique prefixes; subagents also answer to their leaf id. If several candidates fit, ask the user which one.
-2. **Size it up.** `transcript.py info <id>` prints event counts, size, compactions, failed tool calls, parent and subagents, plus the first and last user message.
-3. **Get the hard facts directly.** These are cheap, exact, and need no subagent:
+   Each row shows harness, time, id, model, cwd, title, last user message, last reply, and event count. When several sessions fit, ask the user which one.
+2. **Size it up.** `transcript.py info <id>` gives event counts, size, compactions, failed tool calls, parent and subagents, and the first and last user message.
+3. **Collect the hard facts yourself.**
    ```
-   transcript.py files <id> --git                  # edited files: successful/failed edits, last event, git branch/status/commits
-   transcript.py tail <id> -n 4                    # last user/assistant messages
-   transcript.py grep <id> 'regex' --role user     # locate a topic; prints event indices
-   transcript.py show <id> <index> -B 2 -A 2       # a few events around one index
+   transcript.py files <id> --git                 # edited files, failed edits, git branch/status/commits
+   transcript.py tail <id> -n 4                   # last user/assistant messages
+   transcript.py grep <id> '<regex>' --role user  # locate a topic; prints event indices
+   transcript.py show <id> <index> -B 2 -A 2      # a few events around one index
    ```
-4. **Delegate the summary.** Render to a file and hand it to the summarizer:
+4. **Delegate the summary.** Render the transcript to a file:
    ```
-   transcript.py dump <id> --max-bytes 350000                 # new 0600 file(s) in $TMPDIR; prints paths and event ranges
+   transcript.py dump <id> --max-bytes 350000
    transcript.py dump <id> --since-compaction --max-bytes 350000
-   transcript.py dump <id> --start 400 --end 650 -o /tmp/resume-a.txt   # inclusive range; -o must be a new path
+   transcript.py dump <id> --start 400 --end 650 -o <new-path>
    ```
-   Tool output is dropped unless you add `--with-results`. Add it only when the summary depends on what commands printed, such as test results or errors. If `dump` prints several parts, run one subagent per part, at most three at a time, then merge their reports yourself. Where reports conflict, the later part wins.
-5. **Verify, then continue.** Check the summary against the step-3 facts and the live repository (`git status`, `git log`, the files themselves). The repository is the source of truth; the transcript only explains intent. Delete the dump files. Tell the user in two or three lines what you restored and what you will do next, then continue.
-
-## Subagent choice
-
-| Harness you are in | Call |
-|---|---|
-| Claude Code | `Agent` with `subagent_type: "general-purpose"`, `model: "haiku"`, `description: "Summarize past session"`, `prompt: <brief>`. Never `subagent_type: "fork"`: a fork inherits your context and defeats the purpose |
-| Codex | `spawn_agent` with `{task_name: "summarize_session", message: <brief>, fork_turns: "none", model: "gpt-6-luna", reasoning_effort: "low"}`, then wait for its final message |
-| Antigravity (agy) | `invoke_subagent` with `TypeName: "research"` (read-only), `Role: "transcript summarizer"`, `Prompt: <brief>`, `Model: "flash_lite"`. `Model` is an enum (`inherit`/`flash_lite`/`flash`/`pro`); use its lowest tier, never `inherit`. agy subagents can read `/tmp` and the session's `scratch/` directory, which is where the dump should go |
-
-Field names follow each harness's tool schema at the time of writing; if the live schema differs, keep the intent: no forked context, the lowest model tier, and the brief as the whole prompt. If that tier is not available, tell the user before you continue. Do not fall back silently to your own model, and do not read the dump yourself instead.
-
-Codex stores the dispatch message encrypted in both the parent and the subagent transcript. Find the dispatch with `transcript.py grep <parent> '<task_name>' --role tool`, then reconstruct the task from the parent's messages around that index (`show`) and from the subagent's own transcript.
+   Tool output is omitted by default; add `--with-results` when the summary depends on what commands printed (test results, errors). Dispatch one summarizer per dump part with the brief below, up to three at a time, and merge the reports yourself, letting later parts win where they conflict. How to dispatch in each harness: [references/harness-notes.md](references/harness-notes.md).
+5. **Verify, then continue.** Check the summary against the step-3 facts and the live repository. The old session may have stopped mid-edit, and `files` only sees edit/write/patch tools, so `git status` is the complete picture of what changed. For any destructive or outward-facing step the old session attempted (push, deploy, delete), confirm from git and the logs whether it completed, and ask the user before repeating it. Delete the dump files, tell the user in two or three lines what you restored and what comes next, and carry on.
 
 ## Summarizer brief
 
@@ -77,19 +73,3 @@ Report, in this order, under these headings:
 7. Key artifacts: file paths, commands, URLs, ids, branch names mentioned as important.
 Cite event indices like [123] for every claim. Under 600 words. Quote the user verbatim when wording matters.
 ```
-
-## Common mistakes
-
-| Mistake | Instead |
-|---|---|
-| `cat`/Read on the `.jsonl`/`.db`, or on the `dump` output | Run `files`/`tail`/`grep`/`show`; give the dump to the subagent |
-| Raising `tail -n`, `show -A` or `--width` until the whole session is on screen | That is reading the transcript. Stop at 6 events and delegate |
-| Trusting the summary over the repository | Re-check files and git state before acting; the old session may have been interrupted mid-edit |
-| Repeating destructive or outward-facing steps the old session did (push, deploy, delete) | Confirm from `grep`/`files`/git that they did not complete, and ask the user before repeating them |
-| Assuming `files` is complete | It sees edit/write/patch tools only. Files written by shell commands (`sed -i`, redirects, generators) show up only in `grep <id> 'sed -i|tee|> '` and `git status` |
-
-## Script notes
-
-- Sources: Claude Code `~/.claude/projects/*/*.jsonl` (subagents under `<session>/subagents/`); Codex `~/.codex/sessions/**/rollout-*.jsonl` and `archived_sessions/`; Antigravity `~/.gemini/antigravity*/brain/<id>/.system_generated/logs/transcript_full.jsonl`, falling back to `conversations/<id>.db`. SQLite files are queried from a temporary copy.
-- The agy DB fallback decodes protobuf by fixed field paths (documented in `_agy_events_db`). If `info` shows zero events for a DB-only session that has steps, those paths have drifted after an agy upgrade.
-- `dump` never overwrites: it refuses existing paths and symlinks, and creates files with mode 600, because transcripts can hold secrets.
