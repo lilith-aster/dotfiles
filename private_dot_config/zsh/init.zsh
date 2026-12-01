@@ -43,5 +43,6 @@ zi for \
 [ "$TERM" = "kitty" ] && zi load OMZP::kitty
 
 [ -e /run/.toolboxenv ] && import_zsh toolbox.zsh
+[[ -n ${SSH_CONNECTION-} ]] && import_zsh ssh.zsh
 
 zicompinit
