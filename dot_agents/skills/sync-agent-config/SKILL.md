@@ -51,6 +51,9 @@ Check file modification timestamps and git commit history (if applicable), combi
 For example, if files under `~/.agents/` are newer than those in your current harness, prioritize respecting their contents and syncing them into your local files.
 Back up files before modifying them when necessary. When unsure, ask the user.
 
+After each sync, it is recommended to save the diff between your harness's instruction file and `~/.agents/AGENTS.md` next to your instruction file (for example, `~/.claude/CLAUDE.md.agents.diff`).
+This records the intended specialization differences at sync time, so a future sync can compare the current diff against it to tell deliberate specializations apart from new, unsynced edits on either side.
+
 As a reminder: files under `~/.agents/` should retain all information needed to reconstruct every harness's configuration. Do not delete content meant for other harnesses simply because it does not apply to your current harness.
 
 ## Helper Script
