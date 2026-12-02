@@ -190,8 +190,11 @@ def fetch_codex() -> list[Window]:
         proc.stdin.flush()
         result = None
         for line in proc.stdout:  # 读到 id=2 的响应为止
-            msg = json.loads(line)
-            if msg.get("id") == 2:
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # 忽略非 JSON 日志行
+            if isinstance(msg, dict) and msg.get("id") == 2:
                 if "error" in msg:
                     raise RuntimeError(msg["error"].get("message", str(msg["error"])))
                 result = msg["result"]
@@ -202,19 +205,33 @@ def fetch_codex() -> list[Window]:
     if result is None:
         raise RuntimeError("app-server 未返回结果")
     out = []
-    for lid, rl in (result.get("rateLimitsByLimitId") or {"codex": result["rateLimits"]}).items():
+    buckets = result.get("rateLimitsByLimitId") or (
+        {"codex": result["rateLimits"]} if result.get("rateLimits") else {})
+    for lid, rl in buckets.items():
+        if not isinstance(rl, dict):
+            continue
         suffix = "" if lid == "codex" else f" ({rl.get('limitName') or lid})"
-        for key in ("primary", "secondary"):
+        # 触顶时个别字段可能为 null：已达上限则按 100% 计，缺失时长按窗口类型推断
+        reached = bool(rl.get("rateLimitReachedType"))
+        for key, default_mins in (("primary", 300), ("secondary", 10080)):
             w = rl.get(key)
-            if not w:
+            if not isinstance(w, dict):
                 continue
-            mins = w["windowDurationMins"]
+            mins = w.get("windowDurationMins") or default_mins
+            used = w.get("usedPercent")
+            if used is None:
+                if not reached:
+                    continue
+                used = 100
             label = "5h" if mins == 300 else "7d" if mins == 10080 else f"{mins}m"
+            reset = w.get("resetsAt")
             out.append(Window(
-                label + suffix, float(w["usedPercent"]),
-                datetime.fromtimestamp(w["resetsAt"], timezone.utc),
+                label + suffix, float(used),
+                datetime.fromtimestamp(reset, timezone.utc) if reset else None,
                 timedelta(minutes=mins),
             ))
+    if not out:
+        raise RuntimeError("未返回额度数据：" + json.dumps(result, ensure_ascii=False)[:200])
     return out
 
 
