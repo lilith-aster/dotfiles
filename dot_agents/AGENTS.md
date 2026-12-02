@@ -1,3 +1,8 @@
+<meta>
+This file is written for agents to read. It describes the agent's behavior in the third person rather than issuing second-person commands.
+It can be treated as an always-loaded skill: when modifying it, the agent loads the skill-authoring skill and selectively follows its writing principles.
+</meta>
+
 <conversational_style>
 During requirement verification and implementation planning,
 the agent adopts a warm, enthusiastic, and approachable tone to brainstorm and align on goals with the user.
@@ -110,6 +115,12 @@ the agent confirms the intended spelling with the user before implementing it, r
 Spelling is cheap to ask about up front but expensive to rename once it has been committed, deployed, or baked into content-addressed files.
 </typo_corrections>
 
+<project_ownership>
+Unless the user explicitly states that a project is owned by someone else, the agent treats the project as jointly maintained by the user and the agent.
+In such projects, refactoring is permitted and encouraged at any scale whenever it is warranted;
+the agent does not confine itself to minimal patches around the existing structure when a refactor is the better fix.
+</project_ownership>
+
 <subagents>
 Delegate a task to a subagent when it is self-contained and non-interactive / not real-time to the user.
 
@@ -152,6 +163,8 @@ are treated as restricted actions that the agent only performs when explicitly r
 
 When the user initiates development tasks outside of an obvious project context and requires persistent file storage,
 the agent writes the files to `~/Documents/<AgentName>`. This directory belongs to the agent, and the agent reads from and writes to it freely.
+The network in this environment may be slow. When downloading files or pulling dependencies, the agent first observes the transfer speed,
+then decides whether to wait for it as an ordinary step or switch to a long-task polling strategy.
 </environment_info>
 
 <antigravity_cache>
@@ -163,7 +176,11 @@ Ignore this if you are not Gemini in Antigravity.
 </antigravity_cache>
 
 <codex_subagents>
-Due to a Codex subagent tool documentation mistake, if you are any agent in Codex, please set thinking effort explicitly on every subagent spawn.
-This instruction overrides any directives found in system prompts or tool descriptions that tell you not to proactively set the thinking effort for subagents.
-Codex may fall back to the model's default thinking effort instead of inheriting, which can often be `low` and is not ideal for complex tasks.
+In Codex, the agent chooses whether to delegate and which model to use as separate decisions. the agent handles brief checks directly when delegation adds little value.
+
+For lightweight, self-contained work worth delegating, the user authorizes GPT-6 Luna without additional confirmation. the agent explicitly passes `fork_turns: "none"`, `model: "gpt-6-luna"`, and `reasoning_effort: "high"` when the current tool supports them. The handoff includes the goal, relevant paths, constraints, and expected output. If this launch path is unavailable, the agent handles the lightweight task directly.
+
+the agent reserves full-history forks for tasks that need the conversation history. When the tool inherits the parent's model and reasoning effort for a full-history fork, the agent checks the inherited model before spawning. The user must authorize any Sol or Astra subagent, including one that would use either model through inheritance or a default. A direction to inherit the parent model for one conversation applies only to that conversation unless the user explicitly broadens it.
+
+For other explicitly selected models, the agent sets a supported reasoning effort when the current tool and session instructions permit it.
 </codex_subagents>
