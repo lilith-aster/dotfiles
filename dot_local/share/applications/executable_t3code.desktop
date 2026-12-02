@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=T3 Code
+Comment=Launch T3 Code from Toolbx
+Exec=/usr/bin/toolbox run env PATH=/home/lilith/.local/bin:/usr/local/bin:/usr/bin /home/lilith/.local/bin/t3gui %U
+Icon=com.t3tools.T3Code
+Terminal=false
+Categories=Development;IDE;
+StartupNotify=true
+StartupWMClass=com.t3tools.T3Code
+MimeType=x-scheme-handler/t3code;x-scheme-handler/t3code-dev;
