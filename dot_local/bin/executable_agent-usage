@@ -3,25 +3,89 @@
 
 数据源：
   claude : `claude -p /usage --output-format json --verbose`（优先结构化 usage_report，回退文本解析）
-  agy    : `agy -p /quota --output-format json`
+  agy    : `agy usage --json`
   codex  : `codex app-server` JSON-RPC `account/rateLimits/read`
 
 用法：agent-usage [claude] [agy] [codex]   （不带参数则全部查询）
 """
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
+import threading
+import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 H5 = timedelta(hours=5)
 WEEK = timedelta(days=7)
 TOLERANCE = 3.0  # 百分点以内视为持平
+WINDOW_ICONS = {H5: "🕒", WEEK: "📅"}
+_KEYRING_SEM = threading.Semaphore(1)
+
+
+@contextmanager
+def keyring_slot(hold_seconds: float):
+    """串行化启动初期的密钥串读取，避免并发触发 tpm2daemon 拒连。
+    在持有期满或调用方提前完成时释放，使后续慢速网络请求仍可并行。"""
+    _KEYRING_SEM.acquire()
+    fd: int | None = None
+    try:
+        runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+        lock_path = Path(runtime_dir) / f"agent-usage-keyring-{os.getuid()}.lock"
+        flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(lock_path, flags, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            if fd is not None:
+                os.close(fd)
+                fd = None
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        _KEYRING_SEM.release()
+        raise
+
+    state_lock = threading.Lock()
+    released = False
+
+    def release() -> None:
+        nonlocal fd, released
+        with state_lock:
+            if released:
+                return
+            released = True
+            cur_fd, fd = fd, None
+        if cur_fd is not None:
+            try:
+                fcntl.flock(cur_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(cur_fd)
+            except OSError:
+                pass
+        _KEYRING_SEM.release()
+
+    timer = threading.Timer(hold_seconds, release)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        release()
 
 
 @dataclass
@@ -120,11 +184,12 @@ def parse_claude_text(text: str) -> list[Window]:
 
 
 def fetch_claude() -> list[Window]:
-    p = subprocess.run(
-        ["claude", "-p", "/usage", "--output-format", "json",
-         "--verbose", "--no-session-persistence", "--strict-mcp-config"],
-        capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL,
-    )
+    with keyring_slot(2.5):
+        p = subprocess.run(
+            ["claude", "-p", "/usage", "--output-format", "json",
+             "--verbose", "--no-session-persistence", "--strict-mcp-config"],
+            capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL,
+        )
     try:
         data = json.loads(p.stdout)
     except json.JSONDecodeError:
@@ -145,31 +210,92 @@ def fetch_claude() -> list[Window]:
 
 
 # ---------------------------------------------------------------- Antigravity
-def fetch_agy(retries: int = 1) -> list[Window]:
-    p = subprocess.run(
-        ["agy", "-p", "/quota", "--output-format", "json"],
-        capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL,
-    )
-    try:
-        data = json.loads(p.stdout)
-    except json.JSONDecodeError:
-        raise RuntimeError((p.stderr or p.stdout).strip()[:200] or f"exit {p.returncode}")
-    if not data.get("command", {}).get("data", {}).get("groups") and retries > 0:
-        return fetch_agy(retries - 1)  # 冷启动时可能尚未加载出配额
+def _has_dbus_bus() -> bool:
+    if os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return True
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return (Path(runtime_dir) / "bus").exists()
+
+
+def _agy_env(force_keyring: bool = False) -> dict[str, str]:
+    env = os.environ.copy()
+    # t3code 等桌面内环境会注入 SSH_CONNECTION=127.0.0.1 0 ...，会导致 agy 误判为 SSH 会话而跳过密钥串
+    if (
+        force_keyring
+        or env.get("DISPLAY")
+        or env.get("WAYLAND_DISPLAY")
+        or env.get("SSH_CONNECTION", "").startswith("127.0.0.1 0 ")
+    ):
+        for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+            env.pop(k, None)
+    if force_keyring:
+        env.pop("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", None)
+    return env
+
+
+def _parse_agy_windows(data: dict) -> list[Window]:
     out = []
-    for g in data.get("command", {}).get("data", {}).get("groups", []):
-        for b in g.get("buckets", []):
+    groups = ((data.get("command") or {}).get("data") or {}).get("groups") or []
+    for g in groups:
+        for b in g.get("buckets") or []:
             length = H5 if b.get("window") == "5h" else WEEK
             label = "5h" if length == H5 else "7d"
+            raw_reset = b.get("reset_time")
             out.append(Window(
                 f"{label} ({g['name']})",
                 (1 - float(b["remaining_fraction"])) * 100,
-                parse_time(b["reset_time"]),
+                parse_time(raw_reset) if raw_reset else None,
                 length,
             ))
-    if not out:
-        raise RuntimeError("未返回配额数据：" + data.get("response", "")[:200])
     return out
+
+
+def fetch_agy(retries: int = 2, on_slot_acquired: threading.Event | None = None) -> list[Window]:
+    force_keyring = False
+    last_err = ""
+    data: dict | None = None
+    try:
+        for attempt in range(retries + 1):
+            if attempt > 0:
+                time.sleep(0.5)
+            with keyring_slot(2.0):
+                if on_slot_acquired is not None:
+                    on_slot_acquired.set()
+                p = subprocess.run(
+                    ["agy", "usage", "--json"],
+                    capture_output=True, text=True, timeout=45,
+                    stdin=subprocess.DEVNULL, env=_agy_env(force_keyring),
+                )
+            data = None
+            if p.returncode == 0:
+                try:
+                    parsed = json.loads(p.stdout)
+                    if isinstance(parsed, dict):
+                        data = parsed
+                except json.JSONDecodeError:
+                    pass
+            if data is not None:
+                out = _parse_agy_windows(data)
+                if out:
+                    return out
+            msg = (p.stderr or p.stdout).strip()
+            last_err = msg[:200] or f"exit {p.returncode}"
+            if (
+                not force_keyring
+                and "Please sign in" in msg
+                and _has_dbus_bus()
+                and any(k in os.environ for k in (
+                    "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+                ))
+            ):
+                force_keyring = True
+    finally:
+        if on_slot_acquired is not None:
+            on_slot_acquired.set()
+
+    if data is not None:
+        raise RuntimeError("未返回配额数据：" + (data.get("response") or "")[:200])
+    raise RuntimeError(last_err)
 
 
 # ---------------------------------------------------------------- Codex
@@ -180,28 +306,29 @@ def fetch_codex() -> list[Window]:
         {"jsonrpc": "2.0", "method": "initialized", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read", "params": None},
     ]
-    proc = subprocess.Popen(
-        ["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, text=True,
-    )
-    try:
-        for m in msgs:
-            proc.stdin.write(json.dumps(m) + "\n")
-        proc.stdin.flush()
-        result = None
-        for line in proc.stdout:  # 读到 id=2 的响应为止
-            try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                continue  # 忽略非 JSON 日志行
-            if isinstance(msg, dict) and msg.get("id") == 2:
-                if "error" in msg:
-                    raise RuntimeError(msg["error"].get("message", str(msg["error"])))
-                result = msg["result"]
-                break
-    finally:
-        proc.kill()
-        proc.wait()
+    with keyring_slot(2.5):
+        proc = subprocess.Popen(
+            ["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True,
+        )
+        try:
+            for m in msgs:
+                proc.stdin.write(json.dumps(m) + "\n")
+            proc.stdin.flush()
+            result = None
+            for line in proc.stdout:  # 读到 id=2 的响应为止
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # 忽略非 JSON 日志行
+                if isinstance(msg, dict) and msg.get("id") == 2:
+                    if "error" in msg:
+                        raise RuntimeError(msg["error"].get("message", str(msg["error"])))
+                    result = msg["result"]
+                    break
+        finally:
+            proc.kill()
+            proc.wait()
     if result is None:
         raise RuntimeError("app-server 未返回结果")
     out = []
@@ -248,10 +375,26 @@ def color(s: str, code: str) -> str:
     return f"\033[{code}m{s}\033[0m" if sys.stdout.isatty() else s
 
 
+def display_width(s: str) -> int:
+    return sum(
+        0 if unicodedata.category(ch) in ("Mn", "Me", "Cf")
+        else 2 if unicodedata.east_asian_width(ch) in ("W", "F")
+        else 1
+        for ch in s
+    )
+
+
+def pad_right(s: str, width: int) -> str:
+    return s + " " * max(width - display_width(s), 0)
+
+
 def report(w: Window, now: datetime) -> str:
+    icon = WINDOW_ICONS.get(w.length)
+    label = f"{icon} {w.name}" if icon else w.name
+    col = pad_right(label, 31)
     if w.resets_at is None:
         status = "未开始" if w.used == 0 else "重置时间未知"
-        return f"  {w.name:<28} 已用 {w.used:5.1f}%  {status}"
+        return f"  {col} 已用 {w.used:5.1f}%  {status}"
     left = w.resets_at - now
     elapsed = min(max(1 - left / w.length, 0.0), 1.0) * 100
     diff = w.used - elapsed
@@ -262,7 +405,7 @@ def report(w: Window, now: datetime) -> str:
     else:
         verdict = color("持平", "33")
     local = w.resets_at.astimezone().strftime("%m-%d %H:%M")
-    return (f"  {w.name:<28} 已用 {w.used:5.1f}%  时间 {elapsed:5.1f}%  "
+    return (f"  {col} 已用 {w.used:5.1f}%  时间 {elapsed:5.1f}%  "
             f"{verdict:<12}  重置 {local}（{fmt_delta(left)}后）")
 
 
@@ -276,8 +419,17 @@ def main() -> None:
     bad = [k for k in keys if k not in SOURCES]
     if bad:
         sys.exit(f"未知来源：{', '.join(bad)}（可选：{', '.join(SOURCES)}）")
+    # agy 整体耗时最长但密钥串仅在启动初期读取，先让 agy 抢占首个密钥槽位以并行后续网络请求
+    order = sorted(keys, key=lambda k: 0 if k == "agy" else 1)
     with ThreadPoolExecutor() as ex:
-        futures = {ex.submit(SOURCES[k][1]): k for k in keys}
+        futures = {}
+        for k in order:
+            if k == "agy":
+                started = threading.Event()
+                futures[ex.submit(fetch_agy, on_slot_acquired=started)] = k
+                started.wait(timeout=3.0)
+            else:
+                futures[ex.submit(SOURCES[k][1])] = k
         for fut in as_completed(futures):  # 谁先返回先打印谁
             k = futures[fut]
             lines = [color(SOURCES[k][0], "1")]
