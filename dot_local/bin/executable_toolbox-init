@@ -19,6 +19,8 @@ sudo dnf config-manager setopt "cachedir=$HOME/.cache/dnf" "system_cachedir=$HOM
 sudo dnf --repofrompath "vscode,https://packages.microsoft.com/yumrepos/vscode" --nogpgcheck install -y code
 sudo dnf --repofrompath "claudecode,https://downloads.claude.ai/claude-code/rpm/stable" --nogpgcheck install -y claude-code
 
+sudo dnf install -y fuse fuse3 fuse-libs
+
 [ -e "$HOME/Projects/codex-desktop-linux" ] && make -C "$HOME/Projects/codex-desktop-linux" install
 
 echo 'Toolbox initialization complete.' >&2
