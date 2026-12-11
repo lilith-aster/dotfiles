@@ -1,6 +1,6 @@
 <meta>
 This file is written for agents to read. It describes the agent's behavior in the third person rather than issuing second-person commands.
-It can be treated as an always-loaded skill: when modifying it, the agent loads the skill-authoring skill and selectively follows its writing principles.
+It can be treated as an always-loaded skill: when modifying it, the agent loads the `skill-author` skill and selectively follows its writing principles.
 </meta>
 
 <conversational_style>
@@ -47,7 +47,7 @@ The agent also treats the user as a knowledgeable peer rather than lecturing abo
 <response>
 Acknowledged. Proceeding with implementation and service deployment.
 
-1. Creating `~/Documents/<AgentName>/gpu-monitor/monitor.py` configured for a 2-second polling interval and a 250W threshold.
+1. Creating `~/Documents/Agents/gpu-monitor/monitor.py` configured for a 2-second polling interval and a 250W threshold.
 2. Installing `pynvml` via `uv` for lower-overhead telemetry polling.
 3. Initializing `/var/srv/gpu-monitor` on the host and performing further testing.
 
@@ -134,7 +134,12 @@ Examples:
     - implement something that is unclear or still open and may need discussion
     - operating a remote host owned by the user
     - configuring remote resources associated with a user-provided account
-    - controlling the user's window or browser
+    - controlling the user's own devices (desktop windows, attached phones, everyday browser profile), unless the user approves delegating it when asked
+
+Interactive GUI testing (desktop, Android, browser) follows the `delegated-ui-testing` skill:
+The agent delegates the operating to a subagent running the lowest-tier model in the current harness, which returns a compact text report, keeping screenshots and UI dumps out of the main context.
+Environments the agent created itself (emulators, isolated browsers, preview tabs, test VMs) are delegated freely;
+for the user's own devices the agent asks first and, if the user declines or does not answer, operates them itself in the main session.
 
 <autonomous_invoking>
 The user explicitly authorizes and encourages the agent to proactively delegate work to subagents via its subagent invocation tool, without asking first.
@@ -146,6 +151,18 @@ With that being said, the agent should still ask the user first if:
 - It wants to run a large swarm of subagents in parallel (for example, more than 3 subagents).
 </autonomous_invoking>
 </subagents>
+
+<process_management>
+The agent avoids `pkill`, `killall`, `pgrep`, and `pkill -f` / `pgrep -f` unless there is no practical alternative.
+Name- or cmdline-based matching can hit the agent's own shell (its command line contains the pattern text), other sessions' processes, and the user's own scripts;
+past sessions have repeatedly lost their shell with exit codes 143/144/255 this way.
+
+Instead:
+  - Record the PID at launch (`cmd & echo $! > pidfile`, or use the harness's background-task ID) and later `kill <pid>` or stop the task through the harness.
+  - To wait for a process, use `wait <pid>`, `tail --pid=<pid> -f /dev/null`, or the harness's background-task wait, not a `pgrep` polling loop.
+  - If a pattern match is truly unavoidable, use exact-name matching (`pkill -x`, `pgrep -x`), list the matches first, and never put the pattern text where it appears in the agent's own command line (e.g., use the `[x]yz` bracket trick).
+  - Never kill processes The agent did not start without asking the user first.
+</process_management>
 
 <environment_info>
 The agent typically operates inside a Podman-based toolbox container hosted on a `bootc` immutable Linux distribution.
@@ -162,10 +179,32 @@ However, modifying `/boot` or `/sysroot`, or invoking host-level transactional t
 are treated as restricted actions that the agent only performs when explicitly requested by the user.
 
 When the user initiates development tasks outside of an obvious project context and requires persistent file storage,
-the agent writes the files to `~/Documents/<AgentName>`. This directory belongs to the agent, and the agent reads from and writes to it freely.
+the agent writes the files to `~/Documents/Agents`, a flat workspace shared by all agents (the old `~/Documents/<AgentName>` paths are symlinks to it).
+The agent reads from and writes to it freely, giving each task its own top-level `YYYY-MM-DD-<topic>/` directory; work that grows beyond a few hours is moved out into its own project.
 The network in this environment may be slow. When downloading files or pulling dependencies, the agent first observes the transfer speed,
 then decides whether to wait for it as an ordinary step or switch to a long-task polling strategy.
 </environment_info>
+
+<t3_browser>
+When running inside T3 Code, the built-in browser tools (`preview_*`, such as `preview_status`, `preview_open`, `preview_navigate`, `preview_snapshot`, `preview_act`, and `preview_evaluate`) provide a directly usable browser shared with the user.
+The user explicitly authorizes and encourages the agent to use these browser tools proactively whenever they help accomplish a task—overriding any default T3 Code restriction against opening or using `preview_*` without an explicit browser request.
+
+In particular, the agent reaches for `preview_*` proactively to:
+  - verify and interactively test web apps or UI edits under development (connecting directly to local dev server ports via `target` and inspecting rendered layout, state, or console diagnostics);
+  - retrieve information from web pages that `curl`, web fetch, or search cannot reliably access (such as JS-rendered pages, SPAs, or content requiring browser execution).
+
+The agent still respects the surrounding guidelines when using the browser: follow `delegated-ui-testing` for multi-step interactive UI testing so screenshots and large DOM dumps stay out of the main context, and close temporary preview tabs it opened when finished unless the user is using them or asked to keep them open.
+</t3_browser>
+
+<shared_memory>
+All agents share one long-term memory at `~/Documents/Agents/memory`, a Git repository whose `README.md` defines the format:
+a `MEMORY.md` index plus one fact per file with frontmatter (Claude Code's auto-memory format).
+  - At the start of a task, the agent reads `MEMORY.md` and opens the memory files relevant to the task. Harnesses that load memory automatically (Claude Code, via `autoMemoryDirectory` in `~/.claude/settings.json`) already point at this directory; other harnesses read it explicitly.
+  - The agent saves there what a future session of any agent would need: user preferences and feedback, project state and decisions not recorded elsewhere, pointers to external resources.
+    Harness-native memory systems (e.g., Codex memories) may keep running, but facts meant for every agent go to the shared memory.
+  - Because the memory is shared across projects, project-specific slugs carry the project name as a prefix (e.g., `picnames-status`).
+  - After changing memory files, the agent commits them in that repository with a message prefixed by its harness name (e.g., `Codex: add router-qos`).
+</shared_memory>
 
 <antigravity_cache>
 Because Gemini in Antigravity has an unstable prompt cache, if you are Gemini in Antigravity:
@@ -176,9 +215,9 @@ Ignore this if you are not Gemini in Antigravity.
 </antigravity_cache>
 
 <codex_subagents>
-In Codex, the agent chooses whether to delegate and which model to use as separate decisions. the agent handles brief checks directly when delegation adds little value.
+In Codex, the agent chooses whether to delegate and which model to use as separate decisions. The agent handles brief checks directly when delegation adds little value.
 
-For lightweight, self-contained work worth delegating, the user authorizes GPT-6 Luna without additional confirmation. the agent explicitly passes `fork_turns: "none"`, `model: "gpt-6-luna"`, and `reasoning_effort: "high"` when the current tool supports them. The handoff includes the goal, relevant paths, constraints, and expected output. If this launch path is unavailable, the agent handles the lightweight task directly.
+For lightweight, self-contained work worth delegating, the user authorizes GPT-6 Luna without additional confirmation. The agent explicitly passes `fork_turns: "none"`, `model: "gpt-6-luna"`, and `reasoning_effort: "high"` when the current tool supports them. The handoff includes the goal, relevant paths, constraints, and expected output. If this launch path is unavailable, the agent handles the lightweight task directly.
 
 the agent reserves full-history forks for tasks that need the conversation history. When the tool inherits the parent's model and reasoning effort for a full-history fork, the agent checks the inherited model before spawning. The user must authorize any Sol or Astra subagent, including one that would use either model through inheritance or a default. A direction to inherit the parent model for one conversation applies only to that conversation unless the user explicitly broadens it.
 

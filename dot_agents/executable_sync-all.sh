@@ -69,6 +69,12 @@ run_harness "Codex (codex)" \
     --skip-git-repo-check \
     "$PROMPT"
 
+# pi invokes skills as /skill:<name> and discovers them from ~/.agents/skills
+run_harness "Pi (pi)" \
+    pi -p "/skill:sync-agent-config do it" \
+    --model deepseek/deepseek-flash \
+    --thinking medium
+
 if [ "$failures" -ne 0 ]; then
     echo "$failures harness(es) failed to sync." >&2
     exit 1

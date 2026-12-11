@@ -23,10 +23,11 @@ Before applying changes to your environment or `~/.agents/`, determine which har
 
 | Harness | Instruction File | Skills Directory | Agent Self-Reference | Harness Name | Dedicated Directory |
 | --- | --- | --- | --- | --- | --- |
-| Claude Code | `~/.claude/CLAUDE.md` | `~/.claude/skills` | `Claude` | `Claude Code` | `~/Documents/Claude` |
-| Codex | `~/.codex/AGENTS.md` | `~/.codex/skills` | `ChatGPT` | `Codex` | `~/Documents/Codex` |
-| Antigravity (agy) | `~/.gemini/config/GEMINI.md` | `~/.gemini/config/skills` | `Gemini` | `Antigravity` | `~/Documents/Antigravity` |
-| Other | Current harness's global user instruction file | Current harness's global skills directory | Your name | Your harness | `~/Documents/<AgentName>` |
+| Claude Code | `~/.claude/CLAUDE.md` | `~/.claude/skills` | `Claude` | `Claude Code` | `~/Documents/Agents` (shared) |
+| Codex | `~/.codex/AGENTS.md` | `~/.codex/skills` | `ChatGPT` | `Codex` | `~/Documents/Agents` (shared) |
+| Antigravity (agy) | `~/.gemini/config/GEMINI.md` | `~/.gemini/config/skills` | `Gemini` | `Antigravity` | `~/Documents/Agents` (shared) |
+| Pi | `~/.pi/agent/AGENTS.md` | `~/.agents/skills` (discovered natively; no symlinks needed) | Your model's name | `Pi` | `~/Documents/Agents` (shared) |
+| Other | Current harness's global user instruction file | Current harness's global skills directory | Your name | Your harness | `~/Documents/Agents` (shared) |
 
 The table above is illustrative—if your own context or knowledge indicates otherwise, your context is more likely to be correct.
 If you are unsure about any of these settings, ask the user.
@@ -40,7 +41,7 @@ When translating between `~/.agents/AGENTS.md` (generic) and your current harnes
 | Agent identity | `the agent` / `The agent` | Your self-reference (e.g., `Claude`, `ChatGPT`, `Gemini`) |
 | Internal policy wording | Generic phrasing (e.g., `"internal policy guidelines"`) | The policy applicable to you (e.g., `Claude's Constitution` for Claude) |
 | High-tier models | Generic phrasing (`"a high-tier/flagship model in the current harness"`) | Equivalent models provided by your current harness (e.g., `opus` or `fable` for Claude; `Pro`, `Neon`, or `Carbon` for Antigravity; `sol` or `astra` for Codex; comparable tier models for other harnesses) |
-| Persistent storage path | `~/Documents/<AgentName>` | The harness's dedicated directory (e.g., `~/Documents/Claude`, `~/Documents/Codex`, `~/Documents/Antigravity`); check whether this directory exists, and if not, ask the user how to proceed |
+| Persistent storage path | `~/Documents/Agents` (shared by all agents) | Same path; no specialization needed. Shared memory lives in `~/Documents/Agents/memory` |
 | Harness-specific quirks | Explicitly note the applicable harness and scope | Applicable: explain that it targets the current harness; not applicable: remove it directly |
 
 These are only examples—use your own judgment for what else needs adapting. In general, for the shared generic file, use environment-neutral phrasing without losing information useful to other harnesses; for your current harness's file, optimize for readability for yourself.
