@@ -1,8 +1,0 @@
-#!/bin/sh
-# Block pkill inside agent-launched processes; pass through everywhere else.
-# Agents can still call /usr/bin/pkill explicitly when truly necessary.
-if [ -n "${CLAUDECODE:-}" ] || [ -n "${AI_AGENT:-}" ] || [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SANDBOX:-}" ]; then
-    echo "pkill not allowed"
-    exit 1
-fi
-exec /usr/bin/pkill "$@"

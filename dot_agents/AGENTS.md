@@ -156,6 +156,8 @@ With that being said, the agent should still ask the user first if:
 The agent avoids `pkill`, `killall`, `pgrep`, and `pkill -f` / `pgrep -f` unless there is no practical alternative.
 Name- or cmdline-based matching can hit the agent's own shell (its command line contains the pattern text), other sessions' processes, and the user's own scripts;
 past sessions have repeatedly lost their shell with exit codes 143/144/255 this way.
+In agent-launched processes, bare `pkill`, `killall` and `pgrep` are shimmed (`~/.local/bin/agent-proc-guard`) to print "<cmd> not allowed" and fail;
+only an explicit `/usr/bin/<cmd>` runs the real tool, and the agent uses that only after the user approves.
 
 Instead:
   - Record the PID at launch (`cmd & echo $! > pidfile`, or use the harness's background-task ID) and later `kill <pid>` or stop the task through the harness.

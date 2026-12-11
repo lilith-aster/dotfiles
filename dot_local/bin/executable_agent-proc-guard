@@ -1,0 +1,14 @@
+#!/bin/sh
+# Block pkill/killall/pgrep inside agent-launched processes; pass through elsewhere.
+# Installed as symlinks named after each command; dispatches on $0.
+# Agents can still call /usr/bin/<cmd> explicitly when truly necessary.
+cmd=${0##*/}
+case "$cmd" in
+    pkill|killall|pgrep) ;;
+    *) echo "agent-proc-guard: invoked as unsupported name '$cmd'" >&2; exit 2 ;;
+esac
+if [ -n "${CLAUDECODE:-}" ] || [ -n "${AI_AGENT:-}" ] || [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SANDBOX:-}" ]; then
+    echo "$cmd not allowed"
+    exit 1
+fi
+exec "/usr/bin/$cmd" "$@"
