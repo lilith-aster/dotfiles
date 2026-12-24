@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -gt 0 ]]; then
+  slug="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/^launch-//; s/^strata-//; s/[^a-z0-9_-]+/-/g; s/-{2,}/-/g; s/^[-_]+|[-_]+$//g')"
+  proxy_unit="strata-${slug}-proxy.service"
+  svc_unit="strata-${slug}.service"
+  echo "Stopping ${proxy_unit} and ${svc_unit}..."
+  systemctl --user stop "$proxy_unit" "$svc_unit"
+  exit 0
+fi
+
+mapfile -t units < <(
+  systemctl --user list-units --type=service --state=running,activating,reloading --no-legend --plain 'strata-*.service' \
+    | awk '{print $1}'
+)
+
+if [[ ${#units[@]} -eq 0 ]]; then
+  echo "No running strata systemd services."
+  exit 0
+fi
+
+echo "Stopping: ${units[*]}"
+systemctl --user stop "${units[@]}"
