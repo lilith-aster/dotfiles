@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -e
 
 if [ ! -e /run/.toolboxenv ]; then
     exec toolbox run -- "$0" "$@"
 fi
 
-if [ -e /usr/share/toolbox-inited ]; then
-    exit 0
+if [ ! -z "${RUN_IN_START:-}" ]; then
+    if [ -e /usr/share/toolbox-inited ]; then
+        exit 0
+    fi
 fi
+
 _on_exit() {
   [ "$?" = "0" ] && sudo install -m 0644 /dev/null /usr/share/toolbox-inited || true
 }
@@ -17,10 +20,13 @@ mkdir -p "$HOME"/.cache/dnf
 sudo dnf config-manager setopt "cachedir=$HOME/.cache/dnf" "system_cachedir=$HOME/.cache/dnf"
 
 sudo dnf --repofrompath "vscode,https://packages.microsoft.com/yumrepos/vscode" --nogpgcheck install -y code
-sudo dnf --repofrompath "claudecode,https://downloads.claude.ai/claude-code/rpm/stable" --nogpgcheck install -y claude-code
 
-sudo dnf install -y fuse fuse3 fuse-libs
+sudo dnf install -y fuse fuse3 fuse-libs chezmoi rpmbuild pnpm
 
-[ -e "$HOME/Projects/codex-desktop-linux" ] && make -C "$HOME/Projects/codex-desktop-linux" install
+pnpm add -g --allow-build=@openai/codex @openai/codex && pnpm approve-builds -g --all
+
+if [ ! -e "$HOME/.local/bin/agy" ]; then
+	curl -fsSL 'https://antigravity.google/cli/install.sh' | bash
+fi
 
 echo 'Toolbox initialization complete.' >&2
