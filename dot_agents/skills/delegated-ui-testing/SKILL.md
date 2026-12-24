@@ -12,6 +12,8 @@ description: >-
 
 # Delegated UI Testing
 
+**Codex scope.** Run GUI checks in the main session unless the user explicitly requests delegation for this task. Skip the delegation and delegation consent prompts below when working directly. The screenshot and UI dump helpers remain available. For requested delegation, follow Codex model and device authorization rules.
+
 ## Why this exists
 
 Everything the main agent observes stays in its context and is paid for again on every later turn. A full-screen screenshot costs roughly 1.5–2k tokens, a page's HTML or an Android `uiautomator` dump easily tens of thousands, and an interactive test produces many of both. The main agent's job in a test is judgment: what to test, whether the result is right, what to try next. Clicking, looking and reading dumps is operator work.
@@ -33,8 +35,8 @@ Delegate whenever the check involves screenshots, DOM/UI dumps, or more than a c
 
 | Harness | Spawn | Continue the same operator | Notes |
 | --- | --- | --- | --- |
-| Claude Code | `Agent` with `model: "haiku"`, `subagent_type: "general-purpose"`, foreground when the next step depends on the result | `SendMessage` to the agent's id/name | Subagents see MCP tools; deferred ones need `ToolSearch` first, so say which to load |
-| Codex | `spawn_agent` with the smallest available model, then `wait` | `send_input` to the same agent | Check the tool list for exact names |
+| Claude Code | `Agent` with `model: "haiku"`, `subagent_type: "general-purpose"`; wait for its report before any step that depends on it | `SendMessage` to the agent's id/name | Subagents see MCP tools; deferred ones need `ToolSearch` first, so say which to load |
+| Codex | Only on explicit request, use `spawn_agent` and `wait_agent` with the authorized model | `send_message` or `followup_task` within the requested scope |
 | Others | The harness's subagent facility, smallest model | Its continue/message mechanism | No facility: do it in the main session |
 
 ## Writing the brief

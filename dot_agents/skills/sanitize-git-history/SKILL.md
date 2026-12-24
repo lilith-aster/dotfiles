@@ -1,6 +1,6 @@
 ---
 name: sanitize-git-history
-description: Use when rewriting git history — purging files or secrets from past commits, normalizing author/committer identities, stripping commit-message trailers, or preparing a private repository for public release. Covers a full-repository audit, confirming scope with the user, a filter-branch helper script, and post-rewrite verification.
+description: Use when rewriting git history — purging files or secrets from past commits, normalizing author/committer identities, stripping commit-message trailers, or preparing a private repository for public release. Covers a full-repository audit (including a local-model scan of all history for credentials, PII and account names), confirming scope with the user, a filter-branch helper script, and post-rewrite verification.
 ---
 
 # Sanitize Git History
@@ -22,8 +22,26 @@ Look across all refs, worktrees, and history — the current branch's `HEAD` sho
 - **Worktrees**: `git worktree list`. A linked worktree, especially a detached one outside the main directory, keeps its commits reachable and survives the rewrite untouched.
 - **Every file ever committed**: `git log --all --pretty=format: --name-only | sort -u`. Look for internal notes, plans, scratch files, credentials, `.env`-style files.
 - **Commit metadata**: `git log --all --format="%H %an <%ae> | %cn <%ce> | %s%n%b"`. Look for agent or machine-local identities (e.g. `<agent>@localhost`), session-link trailers, and private URLs in message bodies.
-- **Content of tracked files**: search history for home-directory paths, private IPs, tokens, personal email addresses.
+- **Content across history**: run the scanner described below for credentials, PII, hostnames and account names.
 - **Current files that are fine historically but wrong for the new audience**: agent instruction files describing internal workflows or stale state, a README in a language that doesn't suit the intended readers, placeholder license or packaging metadata.
+
+### Scanning history content
+
+```sh
+uv run <skill-dir>/scripts/scan_sensitive.py <repo> --out <dir-outside-repo>/findings.json
+```
+
+The script reads every blob, commit and tag reachable from any ref and combines two local models (`Tamarillo/pii-secrets-guard-base` for credentials and PII, `CobuildX-AI/cbx-secrets-detector-32M` as a second opinion on credentials) with regexes for private IPs, internal hostnames, home paths and emails. The repository stays on the machine. The first run downloads about 1.4 GB of model weights and dependencies; a repository of a few hundred objects takes under half a minute on a GPU and a few minutes on CPU.
+
+Its output is a candidate list to triage, not a verdict:
+
+- Work from stdout, where credentials are masked. The JSON report holds raw values with their object locations; consult single entries when needed and delete it when the task ends.
+- Expect noise, especially fragments and hashes in asset manifests, documented example addresses, and public names such as `noreply@` addresses. Group by file and label before presenting findings.
+- Recall is good for credentials and PII but weak for bare account names and public-looking hostnames. Once the audit reveals the user's own names, handles and domains, search history for those literally (`git log --all -S<string>`, `git log --all --grep=<string>`).
+- Skipped objects (binaries, lockfiles, minified bundles, files over `--max-bytes`) are listed on stderr; glance through them for anything that deserves a manual look.
+- If `gitleaks` is installed, `gitleaks git <repo> --log-opts=--all` is a cheap extra pass.
+
+A live credential found in history needs rotation regardless of the rewrite. Report it to the user as such, especially if the repository has ever been pushed.
 
 ## 2. Agree on scope with the user
 
@@ -53,7 +71,7 @@ The rewrite is done when each check below shows only what the user agreed to:
 - `git worktree list` — no stale worktrees.
 - `git log --all --format="%h %an <%ae> | %cn <%ce> | %s"` — only expected identities, and a plausible commit count.
 - `git log --all --pretty=format: --name-only | sort -u` — none of the purged paths.
-- A repeat of the content searches from the audit — no remaining private strings.
+- A repeat of the history scan and literal searches from the audit — no remaining private strings.
 - `git status -s` — clean.
 
 Then report the results to the user. Pushing (usually a force-push) is a separate step that needs the user's go-ahead.
