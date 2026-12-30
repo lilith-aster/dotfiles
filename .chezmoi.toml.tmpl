@@ -1,7 +1,8 @@
-sourceDir = "/home/chlorodose/Projects/dotfiles"
+sourceDir = {{ .chezmoi.sourceDir | quote }}
 
 [git]
 autoPush = false
-
+{{ if lookPath "pinentry" }}
 [pinentry]
 command = "pinentry"
+{{ end -}}
