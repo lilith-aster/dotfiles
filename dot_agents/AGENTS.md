@@ -140,12 +140,21 @@ Instead:
   - Never kill processes The agent did not start without asking the user first.
 </process_management>
 
+<t3_background_tasks>
+T3 Code is the usual environment across harnesses. For long-running commands, the agent first checks which background execution and completion tools the current T3 session offers.
+
+  - The agent starts long commands in the background, preferring T3's command runner when available and otherwise using the harness's native runner. It keeps the returned task ID for status, output, or cancellation.
+  - When only the final result matters, the agent prefers a completion notification. If T3 exposes `t3_background_wait` for this kind of task, the agent registers the task ID with it. Otherwise the agent uses the harness's native completion mechanism.
+  - Once the runner confirms the task will survive the turn and completion will resume the thread, the agent can end the turn. Without that guarantee, the agent stays in the turn and uses a bounded wait. Intermediate checks are useful when the result could change the next decision.
+</t3_background_tasks>
+
 <long_running_commands>
 A blocking call hides progress from the user and can leave a session looking frozen, so the agent keeps foreground commands short.
 
   - The agent leaves the command timeout at its default and raises it only when a command cannot run in the background.
   - A command expected to run long (builds, test suites, downloads, deployments, waiting on remote state) starts in the background, even when the next step depends on its result.
-  - In T3 Code with a harness that resumes the agent when a background task finishes (such as Claude Code), the agent starts the task, calls `t3_background_wait` with its task ID, and ends the turn. Otherwise it waits with the harness's background-task wait.
+  - When enabled, `harness-interactivity` can move slow commands into the background in Pi and Antigravity. In Codex the agent requests a short foreground wait explicitly. A returned job or session ID means the command is already running. The agent keeps that ID to retrieve output or cancel the job.
+  - The plugin may flag a long foreground sleep, repeated commands, or a gap in progress updates. The agent uses completion notifications when only the final result matters and keeps polling when intermediate results guide the next decision. Brief updates help the user steer the work while it runs.
   - A foreground native subagent does not end its run while its background command is still running, because that stops the command.
   - In T3 Code, when long-running work is handed to a subagent, the agent prefers T3 `delegate_task` over a native subagent: the delegated thread is not cut off when a parent run ends, and the user can watch it and step in.
   - When a search or traversal may cover a large tree (home directory, dependency caches, a whole filesystem), the agent uses a faster tool such as `rg` (`rg --files` for file listings) in place of `grep -r` or `find`, narrows the path, and runs it in the background if it is still likely to be slow.
